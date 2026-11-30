@@ -1,0 +1,73 @@
+name: 델리샵 대시보드 발행
+run-name: 공개 대시보드 ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 공개 화면 묶음의 SHA-256
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: publish-dashboard
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - name: 소유자가 올린 공개 화면 확인
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SHA: ${{ inputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_SHA" =~ ^[0-9a-f]{64}$ ]]
+          file="dashboard-${BUILD_SHA}.tar.gz"
+          gh release download dashboard-builds --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          echo "$BUILD_SHA  $file" | sha256sum --check --status
+          mkdir public-site
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import tarfile
+          sha = os.environ["BUILD_SHA"]
+          folder = Path("public-site")
+          with tarfile.open(f"dashboard-{sha}.tar.gz", "r:gz") as archive:
+              for entry in archive.getmembers():
+                  if not (entry.isfile() or entry.isdir()):
+                      raise ValueError("배포에는 일반 파일과 폴더만 허용합니다.")
+              archive.extractall(folder, filter="data")
+          if not (folder / "index.html").is_file():
+              raise ValueError("대시보드 첫 화면이 없습니다.")
+          (folder / "deployment.json").write_text(json.dumps({"sha": sha}), encoding="utf-8")
+          PY
+      - name: 공개 화면 전달
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ runner.temp }}/public-site
+          retention-days: 1
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: 같은 주소에 발행
+        id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
